@@ -353,13 +353,32 @@ Deno.serve(async (req) => {
     }
 
     // ---------- daqui para baixo, só usuário logado ----------
-    const sb = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
-      global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
-    });
-    const { data, error } = await sb.auth.getUser();
-    if (error || !data?.user) return json({ error: "não autorizado" }, 401);
-    const { data: eu } = await admin.from("profiles").select("id, role, empresa_id").eq("id", data.user.id).single();
-    if (!eu?.empresa_id) return json({ error: "sem empresa" }, 403);
+    // Verificação automática diária das respostas (agendada no banco, pg_cron): vale só com o segredo CRON_SECRET no cabeçalho x-cron-secret.
+    const cronKey = Deno.env.get("CRON_SECRET");
+    const viaCron = body.acao === "respostas" && !!cronKey && req.headers.get("x-cron-secret") === cronKey;
+    let data: any, eu: any;
+    if (viaCron) {
+      let empCron = Deno.env.get("DRIVE_EMPRESA_ID") || "";
+      if (!empCron) {
+        const { data: cs } = await admin.from("kv").select("empresa_id,value").eq("key", "cfg").eq("deleted", false).limit(50);
+        empCron = ((cs ?? []).find((r: any) => String(r.value?.emailCli ?? "").trim()) as any)?.empresa_id || "";
+      }
+      if (!empCron) return json({ ok: false, erro: "nenhuma obra com e-mail do cliente cadastrado" });
+      const { data: adm } = await admin.from("acessos").select("user_id").eq("empresa_id", empCron).eq("role", "admin").limit(1).maybeSingle();
+      if (!adm?.user_id) return json({ ok: false, erro: "obra sem administrador" });
+      eu = { id: adm.user_id, role: "admin", empresa_id: empCron };
+      data = { user: { email: "", user_metadata: {} } };
+    } else {
+      const sb = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
+        global: { headers: { Authorization: req.headers.get("Authorization") ?? "" } },
+      });
+      const r1 = await sb.auth.getUser();
+      if (r1.error || !r1.data?.user) return json({ error: "não autorizado" }, 401);
+      data = r1.data;
+      const r2 = await admin.from("profiles").select("id, role, empresa_id").eq("id", data.user.id).single();
+      eu = r2.data;
+      if (!eu?.empresa_id) return json({ error: "sem empresa" }, 403);
+    }
 
     // ---------- excluir a própria conta ----------
     if (body.acao === "excluir-conta") {
@@ -570,7 +589,7 @@ Deno.serve(async (req) => {
     // MS_MAILBOX (a caixa que recebe as respostas; se faltar, usa MAIL_FROM/SMTP_USER) e DRIVE_PASTA_RESPONDIDOS (pasta "Respondidos Diase").
     if (body.acao === "respostas") {
       const { data: ac } = await admin.from("acessos").select("role").eq("user_id", eu.id).eq("empresa_id", eu.empresa_id).maybeSingle();
-      if (!ac || (ac.role !== "admin" && ac.role !== "apr")) return json({ error: "Só o administrador e o aprovador podem fazer isso." }, 403);
+      if (!viaCron && (!ac || (ac.role !== "admin" && ac.role !== "apr"))) return json({ error: "Só o administrador e o aprovador podem fazer isso." }, 403);
       const tid = Deno.env.get("MS_TENANT_ID"), cid = Deno.env.get("MS_CLIENT_ID"), sec = Deno.env.get("MS_CLIENT_SECRET");
       const caixa = Deno.env.get("MS_MAILBOX") || Deno.env.get("MAIL_FROM") || Deno.env.get("SMTP_USER") || "";
       const pastaResp = Deno.env.get("DRIVE_PASTA_RESPONDIDOS"), pastaEnv = Deno.env.get("DRIVE_PASTA_EMAIL");
@@ -609,8 +628,9 @@ Deno.serve(async (req) => {
         // (as anteriores já foram guardadas à mão), só baixa os que têm "diário de obra"/RDO no assunto, e trata poucos por chamada.
         const tokD = await driveToken();
         const jaResp = await driveLista(tokD, pastaResp, " and mimeType!='application/vnd.google-apps.folder'");
-        const ultimaResp = jaResp.reduce((mx: number, f: any) => Math.max(mx, Date.parse(f.modifiedTime) || 0), 0);
-        const desde = new Date(ultimaResp ? ultimaResp + 1000 : Date.now() - 3 * 864e5);
+        // janela fixa dos últimos 10 dias (não depende da data dos arquivos da pasta, que muda quando alguém guarda uma resposta à mão);
+        // o que já foi guardado pelo app (resp-reg) ou à mão (mesmo DD-MM na pasta) é pulado.
+        const desde = new Date(Date.now() - 10 * 864e5);
         const LIM = 2; let processados = 0, restantes = 0; const semNum: string[] = [];
         const rxRdo = /(?:RDO|di[aá]rio\s+de\s+obra)[^\d\n]{0,25}(\d{2,4})(?![-\/.]\d)/i;
         const doCliente = (de: string) => !!de && (enderecos.has(de) || dominios.has(de.split("@")[1]));
@@ -709,6 +729,7 @@ Deno.serve(async (req) => {
           avisoCaixas = errosCaixa.length ? "Algumas caixas não abriram: " + errosCaixa.join("; ") : "";
         }
         const salvos: string[] = [];
+        if (viaCron) console.log("respostas automáticas | verificados:", verificados, "| achados:", achados.length, "| sem número:", semNum.length, "| restantes:", restantes);
         if (achados.length || semNum.length) {
           for (const id of semNum) reg.ids[id] = { nro: 0, nome: "", t: Date.now() };   // examinado e sem número de RDO: não baixa de novo
           for (const a of (usaMs ? achados.reverse() : achados)) {
@@ -717,6 +738,11 @@ Deno.serve(async (req) => {
             let dm = "";
             if (ini) { const dt = new Date(ini.getTime() + (a.nro - 1) * 864e5); dm = `${rd(dt.getUTCDate())}-${rd(dt.getUTCMonth() + 1)}`; }
             if (!dm) { const m2 = /(\d{1,2})[\/.-](\d{1,2})(?:[\/.-]\d{2,4})?/.exec(full0.subject); if (m2) dm = `${rd(Number(m2[1]))}-${rd(Number(m2[2]))}`; }
+            if (dm) {   // já existe na pasta uma resposta desse dia que não foi guardada pelo app (guardada à mão): não repete
+              const rxDm = new RegExp(`^\\d+\\. RE Diário de obra ${dm}(?: \\(\\d+\\))?\\.`);
+              const noRegistro = Object.values(reg.ids).some((v: any) => String(v?.nome ?? "").includes(`RE Diário de obra ${dm}`));
+              if (!noRegistro && jaResp.some((f: any) => rxDm.test(String(f.name)))) { reg.ids[a.id] = { nro: a.nro, nome: "(já estava na pasta)", t: Date.now() }; continue; }
+            }
             const nome = `${String(await proximoNumero(tokD, pastaResp)).padStart(2, "0")}. RE Diário de obra ${dm || "RDO " + a.nro}`;
             // monta o .msg a partir da mensagem completa e dos anexos
             const full = full0;

@@ -1,0 +1,8 @@
+{
+  "appId": "br.com.rdodigital.app",
+  "appName": "RDO Digital",
+  "webDir": "www",
+  "ios": {
+    "contentInset": "always"
+  }
+}

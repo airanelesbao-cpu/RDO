@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-192.png">
-<script>window.RDO_BUILD="1795656784"</script>
+<script>window.RDO_BUILD="1796670975"</script>
 <script src="config.js"></script>
 <script src="native.js"></script>
 <script src="lib/pdf-lib.min.js"></script>
@@ -420,6 +420,13 @@ const capAuto=a=>{if(a.dds)return 'DDS';const loc=String(a.local||'').trim().rep
   if(at&&at.charAt(0)===at.charAt(0).toUpperCase()&&!sv.length)at=at.charAt(0).toLowerCase()+at.slice(1);
   let t=loc&&at?loc+' – '+at:(loc||at);if(t.length>85){t=t.slice(0,84);const k=t.lastIndexOf(' ');t=(k>50?t.slice(0,k):t).replace(/[,;:\s–-]+$/,'')+'…'}return t?t.charAt(0).toUpperCase()+t.slice(1)+'.':''};
 const fotoCap=x=>(x.f.legenda||'').trim()||(x.a.legenda||'').trim()||capAuto(x.a);
+/* descrição da foto no anexo (PDF/Excel): "Foto 01: Local da atividade, Atividade". A atividade é a legenda da foto (se foi editada), senão a legenda curta da atividade, senão o serviço. */
+const fotoDesc=(x,n)=>{const a=x.a,num='Foto '+String(n).padStart(2,'0')+':';if(a.dds)return num+' DDS';
+  const loc=String(a.local||'').trim().replace(/[;.,\s]+$/,'');
+  let at=(x.f.legenda||'').trim()||(a.legenda||'').trim();
+  if(!at){const sv=(a.servicos||[]).map(s=>String(s).trim()).filter(Boolean);at=sv.length?sv[0]:shortFromText(actText(a))}
+  at=String(at||'').trim().replace(/[;,\s]+$/,'');if(at&&!/[.!?]$/.test(at))at+='.';
+  const t=[loc,at].filter(Boolean).join(', ');return t?num+' '+t:num};
 function migrate(d){
   if(!d)return d;
   d.atividades=(d.atividades||[]).map(a=>typeof a==='string'?{...newAct(),tecnica:a,hash:'|'}:{...newAct(),...a,fotos:a.fotos||[]});
@@ -815,7 +822,7 @@ function photoPages(cfg,day,m){
       for(let sd=0;sd<2;sd++){const ix=p*6+b*2+sd;if(ix>=fotos.length)continue;const x=fotos[ix];
         const c1=sd?12:2,c2=sd?15:10,r1=t0+1,r2=t0+11;
         imgs.push({r1,c1,r2,c2,key:'f'+x.f.id,src:x.f.data,mode:'foto'});add(r1,c1,r2,c2,null,{bd:'thin'});
-        const cap=fotoCap(x);add(t0+12,c1,t0+13,c2,'Foto '+(ix+1)+(cap?': '+cap:':'),{wrap:1,bd:'thin'});}}
+        add(t0+12,c1,t0+13,c2,fotoDesc(x,ix+1),{wrap:1,bd:'thin'});}}
     const s1=R(12.75),s2=R(signUse()?signH():16.5);
     add(s1,2,s2,11,'Contratante: '+cfg.contratante.trim(),{b:1,sz:8,va:'t',bd:'med'});add(s1,12,s2,15,'Contratada: '+cfg.contratada.trim(),{b:1,sz:8,va:'t',bd:'med'});if(signUse())imgs.push({r1:s2,c1:12,r2:s2,c2:15,key:'sign',src:signUse(),mode:'sign'});
     add(1,2,rows.length,15,null,{bd:'med'});
@@ -1337,7 +1344,7 @@ async function actShare(i){const a=S.day.atividades[i];if(!a)return;const ph=a.f
     else{await navigator.clipboard.writeText(txt);S.msg={ok:1,t:'Texto copiado. Cole no grupo.'};paint()}}
   catch(e){if(e&&e.name!=='AbortError'){S.msg={bad:1,t:'Não foi possível abrir o compartilhamento.'};paint()}}}
 function fotosUI(a,i){const d=S.day;if(!S.kickT&&a.fotos.some(f=>f.path&&!f.data)){S.kickT=setTimeout(()=>{S.kickT=0;if(S.day)loadPhotos(S.day)},60)}let n=0;for(let k=0;k<i;k++)n+=d.atividades[k].fotos.length;
-  const cards=a.fotos.map((p,j)=>{n++;const auto=fotoCap({f:p,a});
+  const cards=a.fotos.map((p,j)=>{n++;const auto=fotoDesc({f:{...p,legenda:''},a},n).replace(/^Foto \d+:\s*/,'');
     return`<div class="ph" data-pi="${i}" data-pj="${j}"><img draggable="false" src="${p.data||'data:image/gif;base64,R0lGODlhAQABAAAAACw='}" alt="Foto ${n}" style="${p.data?'':'min-height:120px;background:var(--neu-bg)'}"><div class="b"><div class="t"><span>Foto ${n}:</span><input type="text" data-in="cap" data-i="${i}" data-j="${j}" value="${esc(p.legenda)}" placeholder="${esc(auto||'Legenda')}" aria-label="Legenda da foto ${n}"></div>
     <div class="row"><button class="x" style="flex:1" type="button" data-a="ph-up" data-i="${i}" data-j="${j}" ${j===0?'disabled':''} aria-label="Mover para cima">↑</button><button class="x" style="flex:1" type="button" data-a="ph-down" data-i="${i}" data-j="${j}" ${j===a.fotos.length-1?'disabled':''} aria-label="Mover para baixo">↓</button><button class="x" style="flex:1" type="button" data-a="ph-del" data-i="${i}" data-j="${j}" aria-label="Excluir foto ${n}">${S.armed==='ph'+i+'_'+j?'Excluir?':'×'}</button></div>
     ${d.atividades.length>1?`<select data-in="pmove" data-i="${i}" data-j="${j}" aria-label="Mover a foto ${n} para outra atividade"><option value="">Mover para outra atividade…</option>${d.atividades.map((x,k)=>k===i?'':`<option value="${k}">Atividade ${k+1}${x.local.trim()?' · '+esc(x.local.trim().slice(0,24)):''}</option>`).join('')}</select>`:''}</div></div>`}).join('');
@@ -1348,7 +1355,7 @@ function fotosUI(a,i){const d=S.day;if(!S.kickT&&a.fotos.some(f=>f.path&&!f.data
 function vFotos(){const d=S.day;let n=0;const tot=totalFotos(),pages=Math.ceil(tot/6);
   const grupos=d.atividades.map((a,i)=>{
     const hint=[a.local.trim(),actText(a)].filter(Boolean).join(' · ').slice(0,150)||'Sem descrição ainda. Preencha no RDO.';
-    const cards=a.fotos.map((p,j)=>{n++;const auto=fotoCap({f:p,a});
+    const cards=a.fotos.map((p,j)=>{n++;const auto=fotoDesc({f:{...p,legenda:''},a},n).replace(/^Foto \d+:\s*/,'');
       return`<div class="ph" data-pi="${i}" data-pj="${j}"><img draggable="false" src="${p.data||'data:image/gif;base64,R0lGODlhAQABAAAAACw='}" alt="Foto ${n}" style="${p.data?'':'min-height:120px;background:var(--neu-bg)'}"><div class="b"><div class="t"><span>Foto ${n}:</span><input type="text" data-in="cap" data-i="${i}" data-j="${j}" value="${esc(p.legenda)}" placeholder="${esc(auto||'Legenda')}" aria-label="Legenda da foto ${n}"></div>
       <div class="row"><button class="x" style="flex:1" type="button" data-a="ph-up" data-i="${i}" data-j="${j}" ${j===0?'disabled':''} aria-label="Mover para cima">↑</button><button class="x" style="flex:1" type="button" data-a="ph-down" data-i="${i}" data-j="${j}" ${j===a.fotos.length-1?'disabled':''} aria-label="Mover para baixo">↓</button><button class="x" style="flex:1" type="button" data-a="ph-del" data-i="${i}" data-j="${j}" aria-label="Excluir foto ${n}">${S.armed==='ph'+i+'_'+j?'Excluir?':'×'}</button></div>
       ${d.atividades.length>1?`<select data-in="pmove" data-i="${i}" data-j="${j}" aria-label="Mover a foto ${n} para outra atividade"><option value="">Mover para outra atividade…</option>${d.atividades.map((x,k)=>k===i?'':`<option value="${k}">Atividade ${k+1}${x.local.trim()?' · '+esc(x.local.trim().slice(0,24)):''}</option>`).join('')}</select>`:''}</div></div>`}).join('');
@@ -1789,20 +1796,20 @@ function cfgEmail(){const ta=(k,l,rows)=>`<label class="f" for="c-${k}">${l}<tex
     <div style="max-width:320px">${logoX('logoSig','Logo da assinatura do e-mail (opcional)')}</div>
     <p class="hint" style="margin:0">Se não escolher, a assinatura usa o logo da Contratada. Para ficar igual à assinatura do Outlook, escolha aqui a mesma imagem que você usa nela.</p>
     <p class="hint" style="margin:0">Escreva o texto uma vez só: o app troca sozinho, a cada envio, <b>{rdo}</b> pelo número do RDO do dia (ex.: 221) e também {saudacao} (Bom dia, Boa tarde ou Boa noite, conforme a hora do envio; se o texto já começar com uma saudação, ela é ajustada sozinha), {data}, {obra}, {obraCurta}, {contratada}, {contratante} e {usuario} (quem enviou). Ex.: "Segue em anexo o diário de obra n° {rdo} da {contratada}". As respostas chegam a quem enviou.</p><div id="mail-prev">${mailPrevHTML()}</div>
-    <h3 style="margin:14px 0 4px;font-size:14px">Respostas do cliente</h3><p class="hint" style="margin:0 0 6px">Depois de enviar o RDO ao cliente, o app procura na caixa de e-mail as respostas que citam o nº de um RDO e guarda cada uma na pasta de respondidos do Drive. Aqui você confere agora.</p><div class="row"><button type="button" class="btn sm" data-a="resp-now" ${S.respBusy?'disabled':''}>${S.respBusy?'Conferindo…':'Verificar respostas agora'}</button></div>${S.respMsg?`<div class="${S.respMsg.bad?'warn':'hint'}" style="margin-top:8px">${esc(S.respMsg.t)}</div>`:''}</section>`}
+    <h3 style="margin:14px 0 4px;font-size:14px">Respostas do cliente</h3><p class="hint" style="margin:0 0 6px">Depois de enviar o RDO ao cliente, o app procura na caixa de e-mail as respostas que citam o nº de um RDO e guarda cada uma na pasta de respondidos do Drive. Aqui você confere agora. Além disso, o servidor confere sozinho todo dia às 9h (horário de Cuiabá), olhando os últimos 10 dias, depois de agendado conforme o LEIA-ME.</p><div class="row"><button type="button" class="btn sm" data-a="resp-now" ${S.respBusy?'disabled':''}>${S.respBusy?'Conferindo…':'Verificar respostas agora'}</button></div>${S.respMsg?`<div class="${S.respMsg.bad?'warn':'hint'}" style="margin-top:8px">${esc(S.respMsg.t)}</div>`:''}</section>`}
 function cfgLogos(){return`<section class="card"><h2>Logos</h2><div class="grid2">${logoX('logoPot','Contratada')}${logoX('logoCli','Contratante')}</div></section>`}
 const PWH='35be613a76e05012446139c03b3ddb942014e13f905d620118e44fb1c4ea8f9d';
 const sha256=async t=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)))].map(b=>b.toString(16).padStart(2,'0')).join('');
-function pRow(p,adm,dis){const st=stOf(p.id),edit=adm&&S.pEdit.has(p.id),c=S.cfg,nm=esc(p.nome||'');
+function pRow(p,adm,dis){const inat=!!(p.desde&&S.day.date&&p.desde>S.day.date),st=inat?{s:'P'}:stOf(p.id),edit=adm&&S.pEdit.has(p.id),c=S.cfg,nm=esc(p.nome||'');
   const other=!['P','F'].includes(st.s),exp=S.openSt.has(p.id)||other;
   const sb=(v,l)=>`<button type="button" data-a="st-set" data-id="${p.id}" data-v="${v}" aria-pressed="${st.s===v}" ${dis}>${l}</button>`;
   const more=exp?`<div class="chips">${STATUS.filter(x=>x[0]!=='P'&&x[0]!=='F').map(([k,l])=>`<button type="button" class="chip sel" data-a="st-set" data-id="${p.id}" data-v="${k}" aria-pressed="${st.s===k}" ${dis}>${l}</button>`).join('')}</div>`:'';
   const seg=`<div class="seg pst" role="group" aria-label="Presença de ${nm}">${sb('P','P')}${sb('F','F')}<button type="button" data-a="st-more" data-id="${p.id}" aria-pressed="${other}" aria-expanded="${exp}" aria-label="Outras opções" ${dis}>＋</button></div>${more}`;
   let l1;
-  if(edit){l1=`<div class="pl1"><input type="text" data-in="pn" data-id="${p.id}" value="${nm}" placeholder="Nome" aria-label="Nome"><select data-in="pf" data-id="${p.id}" aria-label="Função">${(c.efetivoCat.includes(p.funcao)?c.efetivoCat:[p.funcao,...c.efetivoCat]).map(f=>`<option ${f===p.funcao?'selected':''}>${esc(f)}</option>`).join('')}</select><button class="btn sm" type="button" data-a="p-lock" data-id="${p.id}">Pronto</button></div>`}
+  if(edit){l1=`<div class="pl1"><input type="text" data-in="pn" data-id="${p.id}" value="${nm}" placeholder="Nome" aria-label="Nome"><select data-in="pf" data-id="${p.id}" aria-label="Função">${(c.efetivoCat.includes(p.funcao)?c.efetivoCat:[p.funcao,...c.efetivoCat]).map(f=>`<option ${f===p.funcao?'selected':''}>${esc(f)}</option>`).join('')}</select><button class="btn sm" type="button" data-a="p-lock" data-id="${p.id}">Pronto</button></div><label class="f" style="margin:6px 0 0">Na equipe desde (não conta nos dias anteriores)<input type="date" data-in="pd" data-id="${p.id}" value="${esc(p.desde||'')}" aria-label="Na equipe desde"></label>`}
   else{l1=`<div class="pl1"><div class="pn"><span class="nm">${nm}</span><span class="fn">${esc(p.funcao)}${c.efetivoCat.includes(p.funcao)?'':' · função fora do quadro'}</span></div>${adm?`<button class="x" type="button" data-a="p-menu" data-id="${p.id}" aria-label="Opções de ${nm}" title="Alterar função ou excluir (pede senha)">⋮</button>`:''}</div>`}
   const ask=adm&&S.pAsk&&S.pAsk.id===p.id?(S.pAsk.step==='menu'?`<div class="pask"><button class="btn sm" type="button" data-a="p-ask" data-id="${p.id}" data-v="edit">Alterar nome/função</button><button class="btn sm" type="button" data-a="p-ask" data-id="${p.id}" data-v="del">Excluir pessoa</button><button class="btn sm" type="button" data-a="p-ask-no">Cancelar</button></div>`:`<div class="pask"><input type="password" id="pp-${p.id}" autocomplete="off" placeholder="Senha" aria-label="Senha"><button class="btn sm primary" type="button" data-a="p-pw-ok" data-id="${p.id}">${S.pAsk.act==='del'?'Excluir':'Liberar'}</button><button class="btn sm" type="button" data-a="p-ask-no">Cancelar</button>${S.pAsk.err?`<span class="err" role="alert">${esc(S.pAsk.err)}</span>`:''}</div>`):'';
-  return`<div class="pessoa p2">${l1}${ask}${seg}</div>`}
+  return`<div class="pessoa p2">${l1}${ask}${inat?`<p class="hint" style="margin:0">Entrou na equipe em ${fmtBR(p.desde)}: não conta neste dia.</p>`:seg}</div>`}
 function cfgEquipe(){const c=S.cfg,adm=isAdmin(),lk=lockInfo(),dis=(lk.ro||isVis())?'disabled':'',m=calc(c,S.day);
   const row=i=>pRow(c.roster[i],adm,dis);
   const idx=rosterIdx(c);
@@ -2121,8 +2128,8 @@ document.addEventListener('click',async e=>{
     case 'ph-up':{const f=d.atividades[i].fotos;if(j>0){[f[j-1],f[j]]=[f[j],f[j-1]];dirty();paint()}return}
     case 'ph-down':{const f=d.atividades[i].fotos;if(j<f.length-1){[f[j+1],f[j]]=[f[j],f[j+1]];dirty();paint()}return}
     case 'ph-del':if(arm('ph'+i+'_'+j)){arqSync(d);const [gone]=d.atividades[i].fotos.splice(j,1);arqMark(d,[gone]);dirty();paint()}return;
-    case 'all-p':c.roster.forEach(p=>{const t=stOf(p.id);t.s='P';t.t=1});dirty();paint();return;
-    case 'team-copy':c.roster.forEach(p=>{const o=(S.prev.status||{})[p.id];d.status[p.id]=o?{s:o.s,ent:'',sai:'',t:1}:{s:'P',ent:'',sai:'',t:1}});dirty();paint();return;
+    case 'all-p':c.roster.forEach(p=>{if(p.desde&&p.desde>d.date)return;const t=stOf(p.id);t.s='P';t.t=1});dirty();paint();return;
+    case 'team-copy':c.roster.forEach(p=>{if(p.desde&&p.desde>d.date)return;const o=(S.prev.status||{})[p.id];d.status[p.id]=o?{s:o.s,ent:'',sai:'',t:1}:{s:'P',ent:'',sai:'',t:1}});dirty();paint();return;
     case 'time':S.openTimes.add(b.dataset.id);paint();return;
     case 'time-off':{S.openTimes.delete(b.dataset.id);const x=stOf(b.dataset.id);if(x.ent||x.sai){x.ent='';x.sai='';dirty()}paint();return}
     case 'eq-inc':case 'eq-dec':{const n=c.equipCat[i];const v=Math.max(0,(parseInt(d.equip[n])||0)+(a==='eq-inc'?1:-1));d.equip[n]=v;(d.eqT=d.eqT||{})[n]=1;const inp=document.querySelector(`input[data-in="eq"][data-i="${i}"]`);if(inp)inp.value=v;dirty();const t=$('#eq-total');if(t)t.textContent=calc(c,d).eqTotal+' no total';eqrRefresh();return}
@@ -2295,6 +2302,7 @@ document.addEventListener('input',e=>{
     case 'sig':(S.sig=S.sig||{})[t.dataset.k]=t.value;sigSave();{const pv=$('#mail-prev');if(pv)pv.innerHTML=mailPrevHTML()}break;
     case 'cfg':c[t.dataset.k]=t.type==='number'?(t.value===''?'':+t.value):t.value;paintHead();if(/^email/.test(t.dataset.k)){const pv=$('#mail-prev');if(pv)pv.innerHTML=mailPrevHTML()}break;
     case 'pn':{const p=t.dataset.id?c.roster.find(x=>x.id===t.dataset.id):c.roster[i];if(p)p.nome=t.value;break}
+    case 'pd':{const p=c.roster.find(x=>x.id===t.dataset.id);if(p)p.desde=/^\d{4}-\d{2}-\d{2}$/.test(t.value)?t.value:'';break}
     case 'pf':{const p=t.dataset.id?c.roster.find(x=>x.id===t.dataset.id):c.roster[i];if(p)p.funcao=t.value;break}
     default:return;}
   dirty();});

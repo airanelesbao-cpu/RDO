@@ -1,0 +1,73 @@
+# Modelo para compilar na nuvem (Codemagic) sem precisar de um Mac.
+# Passos: 1) coloque esta pasta num repositório do GitHub; 2) crie uma conta em codemagic.io e adicione o repositório;
+# 3) em "Teams > Integrations" conecte a App Store Connect (chave de API) e, para o Android, crie o keystore em "Code signing identities".
+# Ajuste os nomes marcados com <...>. Se algo não bater, o assistente do Codemagic ("Start new build") gera o equivalente.
+workflows:
+  ios-release:
+    name: iPhone (App Store)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: <NOME_DA_INTEGRACAO>
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: br.com.rdodigital.app
+      vars:
+        APP_STORE_APPLE_ID: <ID_NUMERICO_DO_APP_NO_APP_STORE_CONNECT>
+      node: 22
+    scripts:
+      - name: Instalar e preparar
+        script: |
+          cd loja
+          npm install
+          node preparar.js
+          npx cap add ios
+          node patch-nativo.js
+          npm run icones
+          npx cap sync ios
+      - name: Assinatura
+        script: xcode-project use-profiles --project loja/ios/App/App.xcodeproj
+      - name: Numero da versao
+        script: |
+          cd loja/ios/App
+          agvtool new-version -all $(($(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID") + 1))
+      - name: Compilar
+        script: |
+          cd loja/ios/App
+          xcode-project build-ipa --project App.xcodeproj --scheme App
+    artifacts:
+      - loja/ios/App/build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
+
+  android-release:
+    name: Android (Google Play)
+    instance_type: linux_x2
+    max_build_duration: 45
+    environment:
+      android_signing:
+        - <NOME_DO_KEYSTORE_NO_CODEMAGIC>
+      vars:
+        PACKAGE_NAME: br.com.rdodigital.app
+      node: 22
+      java: 21
+    scripts:
+      - name: Instalar e preparar
+        script: |
+          cd loja
+          npm install
+          node preparar.js
+          npx cap add android
+          node patch-nativo.js
+          npm run icones
+          npx cap sync android
+      - name: Compilar o pacote
+        script: |
+          cd loja/android
+          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
+          ./gradlew bundleRelease
+    artifacts:
+      - loja/android/app/build/outputs/bundle/release/*.aab

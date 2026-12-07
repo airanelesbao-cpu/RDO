@@ -1,0 +1,27 @@
+{
+  "name": "rdo-digital-loja",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Empacota o RDO Digital para as lojas (Android e iPhone) com Capacitor",
+  "scripts": {
+    "preparar": "node preparar.js",
+    "icones": "capacitor-assets generate --iconBackgroundColor #c85a00 --iconBackgroundColorDark #c85a00 --splashBackgroundColor #c85a00 --splashBackgroundColorDark #c85a00",
+    "android": "node preparar.js && cap sync android && node patch-nativo.js && cap open android",
+    "ios": "node preparar.js && cap sync ios && node patch-nativo.js && cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.5.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.5.3",
+    "@capacitor/filesystem": "^8.1.4",
+    "@capacitor/ios": "^8.5.3",
+    "@capacitor/network": "^8.0.0",
+    "@capacitor/share": "^8.0.0",
+    "@capacitor-community/media": "^9.1.0",
+    "@capawesome/capacitor-background-task": "^8.0.3"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^8.5.3"
+  }
+}
