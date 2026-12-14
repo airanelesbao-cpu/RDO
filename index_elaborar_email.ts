@@ -88,6 +88,89 @@ async function driveSubpasta(tok: string, pai: string, nome: string): Promise<st
     body: JSON.stringify({ name: nome, mimeType: "application/vnd.google-apps.folder", parents: [pai] }) });
   return c.id;
 }
+
+// ---------- leitor de mensagem (MIME) leve, para montar o .msg das respostas sem a biblioteca pesada de leitura ----------
+const dec2047 = (v: string): string => v.replace(/=\?([^?]+)\?([bBqQ])\?([^?]*)\?=/g, (_m, cs, t, d) => {
+  try {
+    let b: Uint8Array;
+    if (/b/i.test(t)) { const bin = atob(d.replace(/[^A-Za-z0-9+/=]/g, "")); b = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i); }
+    else b = qpBytes(d.replace(/_/g, " "));
+    return new TextDecoder(String(cs).toLowerCase()).decode(b);
+  } catch { return d; }
+}).replace(/\?=\s+=\?/g, "");
+function qpBytes(s: string): Uint8Array {
+  s = s.replace(/=\r?\n/g, "");
+  const o: number[] = [];
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c === 61 && i + 2 < s.length + 0 && /^[0-9A-Fa-f]{2}$/.test(s.substr(i + 1, 2))) { o.push(parseInt(s.substr(i + 1, 2), 16)); i += 2; } else o.push(c & 255);
+  }
+  return Uint8Array.from(o);
+}
+function b64Bytes(s: string): Uint8Array {
+  const bin = atob(s.replace(/[^A-Za-z0-9+/=]/g, ""));
+  const b = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+  return b;
+}
+function mimeParam(v: string, n: string): string {
+  const st = new RegExp(n + "\\*=([^']*)'[^']*'([^;]+)", "i").exec(v);
+  if (st) { try { return decodeURIComponent(st[2].trim()); } catch { return st[2].trim(); } }
+  const m = new RegExp("(?:^|[;\\s])" + n + "=\\s*(?:\"([^\"]*)\"|([^;\\s]+))", "i").exec(v);
+  return m ? dec2047(m[1] ?? m[2] ?? "") : "";
+}
+function mimeLeve(src: Uint8Array): { text: string; html: string; anexos: MsgAnexo[] } {
+  const bin = new TextDecoder("latin1").decode(src);   // um caractere por byte: posições da string = posições dos bytes
+  const out = { text: "", html: "", anexos: [] as MsgAnexo[] };
+  const cabec = (ini: number, fim: number) => {
+    let i = bin.indexOf("\r\n\r\n", ini), sep = 4;
+    const j = bin.indexOf("\n\n", ini);
+    if (i < 0 || (j >= 0 && j < i)) { i = j; sep = 2; }
+    if (i < 0 || i > fim) { i = fim; sep = 0; }
+    const h: Record<string, string> = {};
+    for (const l of bin.slice(ini, i).replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/)) {
+      const k = l.indexOf(":");
+      if (k > 0) { const n = l.slice(0, k).trim().toLowerCase(); if (!(n in h)) h[n] = l.slice(k + 1).trim(); }
+    }
+    return { h, corpo: Math.min(i + sep, fim) };
+  };
+  const walk = (ini: number, fim: number, prof: number) => {
+    const { h, corpo } = cabec(ini, fim);
+    const ctv = h["content-type"] || "text/plain", tipo = ctv.split(";")[0].trim().toLowerCase();
+    if (tipo.startsWith("multipart/") && prof < 8) {
+      const b = mimeParam(ctv, "boundary");
+      if (b) {
+        const marca = "--" + b;
+        let at = bin.indexOf(marca, corpo);
+        while (at >= 0 && at < fim) {
+          if (bin.startsWith("--", at + marca.length)) break;
+          const fl = bin.indexOf("\n", at); if (fl < 0) break;
+          const prox = bin.indexOf("\n" + marca, fl);
+          const fp = prox < 0 || prox > fim ? fim : (bin[prox - 1] === "\r" ? prox - 1 : prox);
+          walk(fl + 1, fp, prof + 1);
+          at = prox < 0 ? -1 : prox + 1;
+        }
+        return;
+      }
+    }
+    let f = fim; while (f > corpo && (bin[f - 1] === "\n" || bin[f - 1] === "\r")) f--;
+    const enc = (h["content-transfer-encoding"] || "7bit").toLowerCase().trim();
+    const disp = h["content-disposition"] || "";
+    const nome = mimeParam(disp, "filename") || mimeParam(ctv, "name");
+    const cid = (h["content-id"] || "").replace(/[<>\s]/g, "");
+    const dados = (): Uint8Array => enc === "base64" ? b64Bytes(bin.slice(corpo, f)) : enc === "quoted-printable" ? qpBytes(bin.slice(corpo, f)) : src.subarray(corpo, f);
+    const ehTexto = (tipo === "text/plain" || tipo === "text/html") && !nome && !/^attachment/i.test(disp);
+    if (ehTexto) {
+      let cs = (mimeParam(ctv, "charset") || "utf-8").toLowerCase(), txt = "";
+      try { txt = new TextDecoder(cs).decode(dados()); } catch { txt = new TextDecoder("utf-8").decode(dados()); }
+      if (tipo === "text/html") { if (!out.html) out.html = txt; } else if (!out.text) out.text = txt;
+      return;
+    }
+    out.anexos.push({ name: nome || (tipo === "message/rfc822" ? "mensagem.eml" : "anexo"), data: dados(), cid: cid && (/^inline/i.test(disp) || !nome || h["content-id"]) ? cid : undefined, mime: tipo || "application/octet-stream" });
+  };
+  walk(0, bin.length, 0);
+  return out;
+}
 // Guarda uma cópia da mensagem na pasta de enviados da caixa, por IMAP escrito à mão (a biblioteca de IMAP gastava processamento demais
 // e a função estourava o limite de CPU). Devolve "ok" ou o motivo da falha.
 async function imapGuardaCopia(host: string, port: number, user: string, pass: string, raw: Uint8Array, quando: Date): Promise<string> {
@@ -355,7 +438,7 @@ Deno.serve(async (req) => {
     // ---------- daqui para baixo, só usuário logado ----------
     // Verificação automática diária das respostas (agendada no banco, pg_cron): vale só com o segredo CRON_SECRET no cabeçalho x-cron-secret.
     const cronKey = Deno.env.get("CRON_SECRET");
-    const viaCron = body.acao === "respostas" && !!cronKey && req.headers.get("x-cron-secret") === cronKey;
+    const viaCron = (body.acao === "respostas" || body.acao === "arquivar-fotos") && !!cronKey && req.headers.get("x-cron-secret") === cronKey;
     let data: any, eu: any;
     if (viaCron) {
       let empCron = Deno.env.get("DRIVE_EMPRESA_ID") || "";
@@ -620,7 +703,7 @@ Deno.serve(async (req) => {
         const { data: kr } = await admin.from("kv").select("value").eq("empresa_id", eu.empresa_id).eq("key", "resp-reg").eq("deleted", false).maybeSingle();
         const reg: any = kr?.value && typeof kr.value === "object" ? kr.value : { ids: {} };
         reg.ids = reg.ids || {};
-        type Carga = { fromName: string; fromEmail: string; to: string[]; cc: string[]; subject: string; html: string; texto: string; date: Date; anexos: MsgAnexo[]; raw: () => Promise<Uint8Array> };
+        type Carga = { soEml?: boolean; fromName: string; fromEmail: string; to: string[]; cc: string[]; subject: string; html: string; texto: string; date: Date; anexos: MsgAnexo[]; raw: () => Promise<Uint8Array> };
         type Achado = { id: string; nro: number; carregar: () => Promise<Carga> };
         const achados: Achado[] = [];
         let verificados = 0, avisoCaixas = "";
@@ -628,10 +711,10 @@ Deno.serve(async (req) => {
         // (as anteriores já foram guardadas à mão), só baixa os que têm "diário de obra"/RDO no assunto, e trata poucos por chamada.
         const tokD = await driveToken();
         const jaResp = await driveLista(tokD, pastaResp, " and mimeType!='application/vnd.google-apps.folder'");
-        // janela fixa dos últimos 10 dias (não depende da data dos arquivos da pasta, que muda quando alguém guarda uma resposta à mão);
+        // janela fixa dos últimos 2 dias (não depende da data dos arquivos da pasta, que muda quando alguém guarda uma resposta à mão);
         // o que já foi guardado pelo app (resp-reg) ou à mão (mesmo DD-MM na pasta) é pulado.
-        const desde = new Date(Date.now() - 10 * 864e5);
-        const LIM = 2; let processados = 0, restantes = 0; const semNum: string[] = [];
+        const desde = new Date(Date.now() - 2 * 864e5);
+        const LIM = 1; let processados = 0, restantes = 0; const semNum: string[] = [];
         const rxRdo = /(?:RDO|di[aá]rio\s+de\s+obra)[^\d\n]{0,25}(\d{2,4})(?![-\/.]\d)/i;
         const doCliente = (de: string) => !!de && (enderecos.has(de) || dominios.has(de.split("@")[1]));
         if (usaMs) {
@@ -673,19 +756,24 @@ Deno.serve(async (req) => {
           }
         } else {
           // IMAP (qualquer provedor). As bibliotecas só são carregadas aqui, para não pesar nas outras ações.
+          const t0 = performance.now(); const lg = (m: string) => console.log("respostas |", m, Math.round(performance.now() - t0) + "ms");
           const { ImapFlow } = await import("npm:imapflow@1.0.164");
-          const { simpleParser } = await import("npm:mailparser@3.7.1");
+          lg("bibliotecas carregadas");
           const vistos = new Set<string>(); const errosCaixa: string[] = [];
           for (const cx of caixasImap) {
             try {
             const cliente: any = new ImapFlow({ host: imapHost, port: imapPorta, secure: imapPorta === 993, auth: { user: cx.user, pass: cx.pass }, logger: false });
             cliente.on("error", () => { /* erros de conexão aparecem nas chamadas abaixo */ });
             await cliente.connect();
+            lg("conectado " + cx.user);
             const trava = await cliente.getMailboxLock("INBOX");
             try {
-              const uids: number[] = (await cliente.search({ since: new Date(desde.getTime() - 864e5) }, { uid: true })) || [];
-              const ultimos = uids.slice(-300);
-              const cand: { uid: number; id: string; subject: string }[] = [];
+              // a busca já vem filtrada pelo servidor de e-mail: só o que veio do domínio do cliente (bem menos mensagens para olhar)
+              const uidSet = new Set<number>();
+              for (const dom of dominios) for (const u of ((await cliente.search({ since: new Date(desde.getTime() - 864e5), from: "@" + dom }, { uid: true })) || [])) uidSet.add(u);
+              const ultimos = [...uidSet].sort((a, b) => a - b).slice(-40);
+              lg("busca: " + ultimos.length + " do cliente");
+              const cand: { uid: number; id: string; subject: string; date: Date | null; de: any; to: string[]; cc: string[] }[] = [];
               if (ultimos.length) {
                 for await (const msg of cliente.fetch(ultimos, { uid: true, envelope: true }, { uid: true })) {
                   verificados++;
@@ -698,26 +786,33 @@ Deno.serve(async (req) => {
                   if (quando && quando.getTime() < desde.getTime()) continue;
                   const ass = String(env.subject ?? "");
                   if (!/di[aá]rio\s+de\s+obra|\brdo\b/i.test(ass)) continue;
-                  cand.push({ uid: msg.uid, id, subject: ass });
+                  const ends = (v: any) => (Array.isArray(v) ? v : []).map((x: any) => String(x?.address ?? "")).filter(emailOk);
+                  cand.push({ uid: msg.uid, id, subject: ass, date: quando, de: env.from?.[0] ?? {}, to: ends(env.to), cc: ends(env.cc) });
                 }
               }
+              lg("envelopes lidos, candidatos: " + cand.length);
               const emails = (v: any) => (Array.isArray(v) ? v.flatMap((x: any) => x.value ?? []) : (v?.value ?? [])).map((x: any) => String(x.address ?? "")).filter(emailOk);
               for (const c of cand) {
                 if (processados >= LIM) { restantes++; continue; }
                 processados++;
                 const m: any = await cliente.fetchOne(String(c.uid), { source: true }, { uid: true });
                 if (!m || !m.source) continue;
-                const p: any = await simpleParser(m.source);
-                const texto0 = String(p.text ?? "");
-                const mm = rxRdo.exec(c.subject) || rxRdo.exec(c.subject + " " + texto0.slice(0, 8000));
-                if (!mm) { semNum.push(c.id); continue; }
+                lg("baixado " + Math.round(m.source.length / 1024) + "KB");
+                // leitura leve (sem interpretar a mensagem inteira): o número do RDO vem do assunto ou do nome do anexo (ex.: RDO-CTR Arauco_273.pdf)
                 const raw = new Uint8Array(m.source);
-                vistos.add(c.id); achados.push({ id: c.id, nro: Number(mm[1]), carregar: async () => ({
-                  fromName: String(p.from?.value?.[0]?.name ?? ""), fromEmail: String(p.from?.value?.[0]?.address ?? ""),
-                  to: emails(p.to), cc: emails(p.cc), subject: String(p.subject ?? c.subject), html: typeof p.html === "string" ? p.html : "", texto: texto0, date: p.date instanceof Date ? p.date : new Date(),
-                  anexos: (p.attachments ?? []).filter((x: any) => x.content).map((x: any) =>
-                    ({ name: String(x.filename ?? "anexo"), data: new Uint8Array(x.content), cid: (x.related || x.contentDisposition === "inline") && x.cid ? String(x.cid) : undefined, mime: String(x.contentType ?? "application/octet-stream") })),
-                  raw: async () => raw }) });
+                const txtRaw = new TextDecoder("latin1").decode(raw);
+                const nomesArq = [...txtRaw.matchAll(/filename\*?=\s*"?([^"\r\n;]+)/gi)].map((x) => x[1]).join(" ");
+                const mm = rxRdo.exec(c.subject) || rxRdo.exec(nomesArq) || rxRdo.exec(c.subject + " " + txtRaw.slice(0, 20000));
+                lg("lido");
+                if (!mm) { semNum.push(c.id); continue; }
+                // monta o .msg a partir da mensagem lida de forma leve; se der qualquer problema (ou a mensagem for muito grande), guarda a original como .eml
+                let lida: { text: string; html: string; anexos: MsgAnexo[] } | null = null;
+                if (raw.length <= 7 * 1024 * 1024) { try { lida = mimeLeve(raw); } catch (e) { console.log("respostas | leitura leve falhou:", String((e as any)?.message ?? e).slice(0, 100)); } }
+                lg("mensagem lida" + (lida ? ": " + lida.anexos.length + " anexo(s)" : " (vai como .eml)"));
+                vistos.add(c.id); achados.push({ id: c.id, nro: Number(mm[1]), carregar: async () => lida ? ({
+                  fromName: String(c.de?.name ?? ""), fromEmail: String(c.de?.address ?? ""), to: c.to, cc: c.cc, subject: c.subject,
+                  html: lida.html, texto: lida.text, date: c.date instanceof Date ? c.date : new Date(), anexos: lida.anexos, raw: async () => raw
+                }) : ({ soEml: true, fromName: "", fromEmail: "", to: [], cc: [], subject: c.subject, html: "", texto: "", date: c.date instanceof Date ? c.date : new Date(), anexos: [], raw: async () => raw }) });
               }
             } finally {
               trava.release();
@@ -735,19 +830,16 @@ Deno.serve(async (req) => {
           for (const a of (usaMs ? achados.reverse() : achados)) {
             // nome no padrão da pasta: "NN. RE Diário de obra DD-MM" (NN = próxima do sequencial da pasta; DD-MM = dia do RDO respondido)
             const full0 = await a.carregar();
+            // data no nome = dia em que o cliente RESPONDEU (horário de Cuiabá), não a data do RDO
             let dm = "";
-            if (ini) { const dt = new Date(ini.getTime() + (a.nro - 1) * 864e5); dm = `${rd(dt.getUTCDate())}-${rd(dt.getUTCMonth() + 1)}`; }
-            if (!dm) { const m2 = /(\d{1,2})[\/.-](\d{1,2})(?:[\/.-]\d{2,4})?/.exec(full0.subject); if (m2) dm = `${rd(Number(m2[1]))}-${rd(Number(m2[2]))}`; }
-            if (dm) {   // já existe na pasta uma resposta desse dia que não foi guardada pelo app (guardada à mão): não repete
-              const rxDm = new RegExp(`^\\d+\\. RE Diário de obra ${dm}(?: \\(\\d+\\))?\\.`);
-              const noRegistro = Object.values(reg.ids).some((v: any) => String(v?.nome ?? "").includes(`RE Diário de obra ${dm}`));
-              if (!noRegistro && jaResp.some((f: any) => rxDm.test(String(f.name)))) { reg.ids[a.id] = { nro: a.nro, nome: "(já estava na pasta)", t: Date.now() }; continue; }
-            }
+            if (full0.date instanceof Date && !isNaN(full0.date.getTime())) dm = new Intl.DateTimeFormat("pt-BR", { day: "2-digit", month: "2-digit", timeZone: "America/Cuiaba" }).format(full0.date).replace("/", "-");
+            if (!dm && ini) { const dt = new Date(ini.getTime() + (a.nro - 1) * 864e5); dm = `${rd(dt.getUTCDate())}-${rd(dt.getUTCMonth() + 1)}`; }
             const nome = `${String(await proximoNumero(tokD, pastaResp)).padStart(2, "0")}. RE Diário de obra ${dm || "RDO " + a.nro}`;
             // monta o .msg a partir da mensagem completa e dos anexos
             const full = full0;
             let ext = "msg", dados: Uint8Array;
-            try {
+            if (full.soEml) { ext = "eml"; dados = await full.raw(); }   // resposta lida do IMAP: guarda a mensagem original (.eml), sem remontar (economiza processamento)
+            else try {
               dados = montaMsg(CFB, { fromName: full.fromName, fromEmail: full.fromEmail, to: full.to, cc: full.cc, subject: full.subject, text: full.texto, html: full.html, date: full.date, anexos: full.anexos });
             } catch { ext = "eml"; dados = await full.raw(); }
             // se já existir um arquivo com esse nome (mais de uma resposta), acrescenta (2), (3)...
@@ -814,6 +906,86 @@ Deno.serve(async (req) => {
           } catch { falhas++; }
         }
         return json({ ok: true, config: true, salvas, falhas, jaExistiam: ja.size, restantes: Math.max(0, falta.length - lote.length), total: fotos.length, pasta: pastaTxt });
+      } catch (e) { return json({ ok: false, config: true, erro: String((e as any)?.message ?? e).slice(0, 300) }); }
+    }
+
+    // ---------- arquivar fotos antigas: tira do Supabase (Storage) as fotos de RDOs enviados ao cliente há mais de 60 dias ----------
+    // Só apaga uma foto depois de confirmar que ela está no Drive (07. Fotos da obra / MM-AAAA / DD-MM-AAAA); se faltar no Drive, sobe antes.
+    // Chamada pelo agendamento (CRON_SECRET) ou por administrador. Cada chamada trata poucos dias, para não estourar o limite de processamento.
+    if (body.acao === "arquivar-fotos") {
+      if (!viaCron) {
+        const { data: ac } = await admin.from("acessos").select("role").eq("user_id", eu.id).eq("empresa_id", eu.empresa_id).maybeSingle();
+        if (!ac || ac.role !== "admin") return json({ error: "Só o administrador pode fazer isso." }, 403);
+      }
+      const empDrive = Deno.env.get("DRIVE_EMPRESA_ID");
+      if (!modoOAuth() || (empDrive && empDrive !== eu.empresa_id)) return json({ ok: true, config: false });
+      const raiz = Deno.env.get("DRIVE_PASTA_FOTOS") || "14FDs4bnzXM0SHrt3O_qpyJi-d_lSIsRh";
+      const DIAS = 60, MAX_DIAS = 3, MAX_UP = 8;
+      try {
+        const corte = new Date(Date.now() - DIAS * 864e5).toISOString().slice(0, 10);
+        const { data: aprs } = await admin.from("kv").select("key,value").eq("empresa_id", eu.empresa_id).like("key", "%/apr").eq("deleted", false).limit(2000);
+        const candidatos = (aprs ?? []).filter((r: any) => /^\d{4}-\d{2}-\d{2}\/apr$/.test(r.key) && r.key.slice(0, 10) < corte && r.value?.st === "cliente")
+          .map((r: any) => r.key.slice(0, 10)).sort();
+        const { data: kr } = await admin.from("kv").select("value").eq("empresa_id", eu.empresa_id).eq("key", "arq-reg").eq("deleted", false).maybeSingle();
+        const reg: any = kr?.value && typeof kr.value === "object" ? kr.value : { dias: {} };
+        reg.dias = reg.dias || {};
+        const pend = candidatos.filter((d) => !reg.dias[d]?.ok);
+        if (!pend.length) { console.log("arquivar fotos | nada a arquivar | candidatos:", candidatos.length); return json({ ok: true, config: true, dias: [], apagadas: 0, restantes: 0 }); }
+        const tok = await driveToken();
+        let upsLeft = MAX_UP, apagadas = 0; const feitos: string[] = [];
+        for (const dia of pend.slice(0, MAX_DIAS)) {
+          const { data: rows } = await admin.from("kv").select("key,value").eq("empresa_id", eu.empresa_id).like("key", `${dia}/ph/%`).eq("deleted", false).limit(1000);
+          const fotos = (rows ?? []).map((r: any) => r.value).filter((v: any) => v && v.id && v.path);
+          const rg: any = reg.dias[dia] = reg.dias[dia] || { tent: 0, apagadas: 0 };
+          rg.tent = (rg.tent || 0) + 1; rg.t = Date.now();
+          if (!fotos.length) { rg.ok = true; feitos.push(dia); continue; }
+          const [y, m, d] = dia.split("-");
+          const mesId = await driveSubpasta(tok, raiz, `${m}-${y}`);
+          const diaId = await driveSubpasta(tok, mesId, `${d}-${m}-${y}`);
+          const q = encodeURIComponent(`'${diaId}' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
+          const ex: any = await gj(tok, `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,appProperties)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`);
+          const arqs: any[] = ex.files ?? [];
+          const noDrive = new Set<string>(arqs.map((f: any) => f.appProperties?.rdoFoto).filter(Boolean));
+          const usados = new Set<string>(arqs.map((f: any) => String(f.name)));
+          let n = arqs.length, falhou = 0; const sumiram = new Set<string>();
+          fotos.sort((a: any, b: any) => (a.t || 0) - (b.t || 0));
+          for (const f of fotos) {
+            if (noDrive.has(String(f.id))) continue;
+            if (upsLeft <= 0) { falhou++; continue; }
+            try {
+              const { data: blob, error: ed } = await admin.storage.from("fotos").download(f.path);
+              if (ed || !blob) { sumiram.add(String(f.id)); continue; }   // o arquivo já não existe no Supabase: nada a guardar nem a apagar
+              upsLeft--;
+              const dados = new Uint8Array(await blob.arrayBuffer());
+              const atv = String(f.atv ?? "").replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim().slice(0, 60);
+              let nome = "", k = n + 1;
+              do { nome = `Foto ${String(k++).padStart(2, "0")}${atv ? " - " + atv : ""}.jpg`; } while (usados.has(nome));
+              usados.add(nome); n = k - 1;
+              const lim = "rdo" + crypto.randomUUID().replace(/-/g, "");
+              const meta = { name: nome, parents: [diaId], appProperties: { rdoFoto: String(f.id) } };
+              const cab = new TextEncoder().encode(`--${lim}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${lim}\r\nContent-Type: image/jpeg\r\n\r\n`);
+              const fim = new TextEncoder().encode(`\r\n--${lim}--`);
+              const corpo = new Uint8Array(cab.length + dados.length + fim.length);
+              corpo.set(cab, 0); corpo.set(dados, cab.length); corpo.set(fim, cab.length + dados.length);
+              await gj(tok, "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id", { method: "POST", headers: { "Content-Type": `multipart/related; boundary=${lim}` }, body: corpo });
+              noDrive.add(String(f.id));
+            } catch { falhou++; }
+          }
+          // apaga do Supabase só o que está confirmado no Drive
+          const apagar = fotos.filter((f: any) => noDrive.has(String(f.id))).map((f: any) => String(f.path));
+          for (let i = 0; i < apagar.length; i += 50) {
+            const { data: rm, error: er } = await admin.storage.from("fotos").remove(apagar.slice(i, i + 50));
+            if (er) { falhou++; break; }
+            apagadas += (rm ?? []).length; rg.apagadas = (rg.apagadas || 0) + (rm ?? []).length;
+          }
+          if (!falhou || rg.tent >= 5) { rg.ok = true; if (falhou) rg.obs = "encerrado com " + falhou + " foto(s) pendente(s)"; feitos.push(dia); }
+          console.log("arquivar fotos |", dia, "| fotos:", fotos.length, "| no Drive:", noDrive.size, "| apagadas:", rg.apagadas, "| falhas:", falhou);
+          if (upsLeft <= 0) break;
+        }
+        const ids = Object.entries(reg.dias).sort((x: any, y: any) => String(y[0]).localeCompare(String(x[0]))).slice(0, 800);
+        reg.dias = Object.fromEntries(ids);
+        await admin.from("kv").upsert({ empresa_id: eu.empresa_id, key: "arq-reg", value: reg, deleted: false, autor: eu.id, updated_at: new Date().toISOString() }, { onConflict: "empresa_id,key" });
+        return json({ ok: true, config: true, dias: feitos, apagadas, restantes: Math.max(0, pend.length - feitos.length) });
       } catch (e) { return json({ ok: false, config: true, erro: String((e as any)?.message ?? e).slice(0, 300) }); }
     }
 

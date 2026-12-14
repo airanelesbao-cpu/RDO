@@ -13,7 +13,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="icon" href="icons/icon-192.png">
-<script>window.RDO_BUILD="1796670975"</script>
+<script>window.RDO_BUILD="1796746013"</script>
 <script src="config.js"></script>
 <script src="native.js"></script>
 <script src="lib/pdf-lib.min.js"></script>
@@ -641,9 +641,12 @@ async function loadPhotos(day){
   const todo=[];day.atividades.forEach(a=>a.fotos.forEach(f=>{if(f.path&&!f.data&&!PLOADING.has(f.id)&&!(f.fail&&Date.now()-f.fail<6000))todo.push(f)}));
   let i=0;const worker=async()=>{while(i<todo.length){const f=todo[i++];await loadPhoto(f)}};
   await Promise.all([worker(),worker(),worker()])}
+let _arqImg='';
+/* imagem no lugar de uma foto que não está mais no Supabase (fotos de RDOs com mais de 60 dias ficam só no Drive) */
+function arqImg(){if(_arqImg)return _arqImg;try{const c=document.createElement('canvas');c.width=800;c.height=600;const x=c.getContext('2d');x.fillStyle='#eef0f3';x.fillRect(0,0,800,600);x.strokeStyle='#c4c9d1';x.lineWidth=4;x.strokeRect(10,10,780,580);x.fillStyle='#5b6470';x.textAlign='center';x.font='bold 40px sans-serif';x.fillText('Foto arquivada no Drive',400,280);x.font='28px sans-serif';x.fillText('07. Fotos da obra / MM-AAAA / DD-MM-AAAA',400,335);_arqImg=c.toDataURL('image/jpeg',0.8)}catch(e){_arqImg='data:image/gif;base64,R0lGODlhAQABAAAAACw='}return _arqImg}
 async function loadPhoto(f){
   if(f.data||!f.path||PLOADING.has(f.id))return;PLOADING.add(f.id);
-  try{const r=await API.req('/storage/v1/object/authenticated/fotos/'+f.path);if(!r.ok)throw 0;const b=await r.blob();
+  try{const r=await API.req('/storage/v1/object/authenticated/fotos/'+f.path);if(!r.ok){if(r.status===400||r.status===404){f.data=arqImg();f.arq=1;f.fail=0;S.needPaint=true;clearTimeout(loadPhoto.t);loadPhoto.t=setTimeout(()=>{paintSoon()},300);return}throw 0}const b=await r.blob();
     f.data=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>rej();fr.readAsDataURL(b)});
     f.fail=0;f.tries=0;S.needPaint=true;clearTimeout(loadPhoto.t);loadPhoto.t=setTimeout(()=>{persist();paintSoon()},300)}
   catch(e){f.fail=Date.now();f.tries=(f.tries||0)+1;if(f.tries<=10)setTimeout(()=>{if(S.day&&!f.data)loadPhotos(S.day)},6500)}
@@ -853,7 +856,7 @@ let _noSign=false;
 const signUse=()=>{if(_noSign)return null;const o=signGet();return o&&o.on!==false?o.img:null};
 async function fileToPhoto(file,stamp){
   const url=await new Promise((res,rej)=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>rej(fr.error);fr.readAsDataURL(file)});
-  const img=await loadImg(url);const k=Math.min(1,1400/Math.max(img.naturalWidth,img.naturalHeight));
+  const img=await loadImg(url);const k=Math.min(1,1200/Math.max(img.naturalWidth,img.naturalHeight));
   const c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.naturalWidth*k));c.height=Math.max(1,Math.round(img.naturalHeight*k));
   const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
   const ar=img.naturalWidth/img.naturalHeight;
@@ -861,7 +864,7 @@ async function fileToPhoto(file,stamp){
   else if(stamp&&ar<0.72){const sh=img.naturalWidth*4/3,sy=(img.naturalHeight-sh)/2;c.width=Math.max(1,Math.round(img.naturalWidth*k));c.height=Math.max(1,Math.round(sh*k));x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,sy,img.naturalWidth,sh,0,0,c.width,c.height)}
   else x.drawImage(img,0,0,c.width,c.height);
   if(stamp){try{await stampPhoto(c,new Date())}catch(e){}}
-  return c.toDataURL('image/jpeg',0.82);}
+  return c.toDataURL('image/jpeg',0.78);}
 const DEF_FOTO={lang:'auto',font:'sans',bold:false,size:3.1,color:'#ffffff',textPos:'tr',showDate:true,showObra:true,showLogo:true,logoSize:27,logoPos:'tl'};
 const FOTO_FONTS={sans:'-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif',arial:'Arial,Helvetica,sans-serif',verdana:'Verdana,Geneva,sans-serif',serif:'Georgia,"Times New Roman",serif',mono:'"Courier New",Courier,monospace',impact:'Impact,"Arial Narrow",sans-serif'};
 const FOTO_FONT_NAMES=[['sans','Padrão do sistema'],['arial','Arial'],['verdana','Verdana'],['serif','Georgia (com serifa)'],['mono','Courier (máquina de escrever)'],['impact','Impact (forte)']];
@@ -1079,22 +1082,35 @@ async function mailOne(kind){
     const call=async ex=>{const r=await API.req('/functions/v1/elaborar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...b0,...ex})});return{r,j:await r.json().catch(()=>({}))}};
     const e1=(r,j)=>r.status===546?'o servidor passou do limite de processamento':(j.error||('erro '+r.status));
     const {r,j}=await call({fase:'smtp'});if(!r.ok)throw new Error(e1(r,j));
-    // o e-mail já saiu. As etapas seguintes (cópia em Itens Enviados e Google Drive) vão em chamadas separadas, cada uma com seu limite de processamento no servidor.
-    // Se o servidor for antigo (não devolve msgId), ele já fez tudo na primeira chamada.
-    if(j.msgId){const ex={msgId:j.msgId,dataEnvio:j.dataEnvio};
-      try{const c=await call({...ex,fase:'copia'});j.copiaEnviados=c.r.ok?(c.j.copiaEnviados||''):'não consegui guardar a cópia ('+e1(c.r,c.j)+')'}catch(e){j.copiaEnviados='não consegui guardar a cópia ('+(e&&e.message||e)+')'}
-      try{const d=await call({...ex,fase:'drive',ultima:true});j.drive=d.r.ok?(d.j.drive||[]):[{erro:e1(d.r,d.j)}]}catch(e){j.drive=[{erro:String(e&&e.message||e)}]}}
-    path='';
+    // o e-mail já saiu. Registra o envio agora (antes das etapas seguintes) e guarda as etapas que faltam (cópia em Itens Enviados e Google Drive):
+    // se o app for fechado ou o celular bloquear a tela no meio, elas são retomadas quando o app voltar (resumeMailJobs).
     const ap=apInit(S.day);
-    if(ap.st==='aprovado'){ap.mail={...(ap.mail||{}),[kind]:{by:(API.tok&&API.tok.nome)||'',t:Date.now(),to:(j.para||[]).join(', ')}};apLog(ap,'email-'+kind);dirty();await flush()}
+    if(ap.st==='aprovado'){ap.mail={...(ap.mail||{}),[kind]:{by:(API.tok&&API.tok.nome)||'',t:Date.now(),to:(j.para||[]).join(', ')}};apLog(ap,'email-'+kind);dirty();try{await flush()}catch(e){}}
+    // Se o servidor for antigo (não devolve msgId), ele já fez tudo na primeira chamada.
+    if(j.msgId){const ex={msgId:j.msgId,dataEnvio:j.dataEnvio},jk='mailjob:'+path,job={b0,ex,steps:['copia','drive'],emp:API.tok.emp,t:Date.now(),tent:0};await DB.set(jk,job);
+      try{const c=await call({...ex,fase:'copia'});if(c.r.ok){job.steps=job.steps.filter(x=>x!=='copia');await DB.set(jk,job)}j.copiaEnviados=c.r.ok?(c.j.copiaEnviados||''):'não consegui guardar a cópia ('+e1(c.r,c.j)+')'}catch(e){j.copiaEnviados='não consegui guardar a cópia ('+(e&&e.message||e)+')'}
+      try{const d=await call({...ex,fase:'drive',ultima:true});if(d.r.ok){job.steps=job.steps.filter(x=>x!=='drive');await DB.set(jk,job)}j.drive=d.r.ok?(d.j.drive||[]):[{erro:e1(d.r,d.j)}]}catch(e){j.drive=[{erro:String(e&&e.message||e)}]}
+      if(!job.steps.length){await DB.del(jk);path=''}else path=''}   // o servidor apaga o arquivo temporário na etapa do Drive; se faltar etapa, o app retoma depois
+    else path='';
     return j}
   finally{if(path)API.req('/storage/v1/object/fotos/'+path,{method:'DELETE'}).catch(()=>{})}}
+/* retoma etapas do envio (cópia em Itens Enviados / Google Drive) que ficaram pelo caminho porque o app foi fechado ou o celular bloqueou a tela */
+async function resumeMailJobs(){if(!API.tok||S.mailBusy||resumeMailJobs.on)return;resumeMailJobs.on=1;
+  try{const ks=(await DB.keys()).filter(k=>String(k).startsWith('mailjob:'));
+    for(const k of ks){const job=await DB.get(k);if(!job||!job.steps||job.emp!==API.tok.emp)continue;
+      if(Date.now()-job.t>3*864e5||(job.tent||0)>=3||!job.steps.length){await DB.del(k);continue}
+      job.tent=(job.tent||0)+1;await DB.set(k,job);
+      for(const st of [...job.steps]){
+        const r=await API.req('/functions/v1/elaborar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...job.b0,...job.ex,fase:st,...(st==='drive'?{ultima:true}:{})})});
+        if(!r.ok)break;job.steps=job.steps.filter(x=>x!==st);await DB.set(k,job)}
+      if(!job.steps.length){await DB.del(k);S.gmsg={ok:1,t:'Etapas pendentes do envio concluídas: cópia em Itens Enviados e Google Drive.'};paintSoon()}}
+  }catch(e){}finally{resumeMailJobs.on=0}}
 async function buscaRespostas(){let salvos=[],verif=0,aviso='';
-  try{for(let i=0;i<6;i++){const r=await API.req('/functions/v1/elaborar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acao:'respostas'})});const j=await r.json().catch(()=>({}));
+  try{for(let i=0;i<12;i++){const r=await API.req('/functions/v1/elaborar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({acao:'respostas'})});const j=await r.json().catch(()=>({}));
     if(!r.ok)return{n:salvos.length,salvos,erro:r.status===546?'o servidor passou do limite de processamento ao ler o e-mail':(j.error||('erro '+r.status))};
     if(j.config===false)return{n:0,aviso:j.aviso||'A leitura do e-mail ainda não foi configurada no servidor.'};if(j.erro)return{n:salvos.length,salvos,erro:j.erro};
     salvos=salvos.concat(j.salvos||[]);verif=Math.max(verif,j.verificados||0);aviso=j.aviso||aviso;
-    if(!j.restantes||!(j.salvos||[]).length)break}
+    if(!j.restantes)break}
     return{n:salvos.length,salvos,verificados:verif,aviso}}catch(e){return{n:salvos.length,salvos,erro:String(e&&e.message||e)}}}
 async function sendMail(kind){if(S.mailBusy||S.busy||!canApprove())return;S.mailAsk=null;await flush();S.mailBusy=kind;S.gmsg=null;S.file=null;paint();
   const kinds=kind==='both'?['pdf','xlsx']:[kind],msgs=[];let semAss=false,velho=false,drv=[],cps=[],cpOk=false;
@@ -1677,7 +1693,7 @@ function rmMark(dt,k){(S.rm[dt]=S.rm[dt]||new Set()).add(k);DB.get('rm:'+dt).the
 S.arqImg={};S.arqRows={};S.arqQ=[];S.arqN=0;
 function arqLoad(e){if(!e.path||S.arqImg[e.id]||S.arqQ.includes(e.id))return;S.arqQ.push(e.id);arqPump()}
 function arqPump(){while(S.arqN<4&&S.arqQ.length){const id=S.arqQ.shift(),e=S.arqList&&S.arqList.find(x=>x.id===id);if(!e)continue;S.arqN++;
-  (async()=>{try{const r=await API.req('/storage/v1/object/authenticated/fotos/'+e.path);if(!r.ok)throw 0;S.arqImg[id]=URL.createObjectURL(await r.blob());if(S.cfgPage==='fotografias')paintSoon()}catch(_){S.arqImg[id]=S.arqImg[id]||''}finally{S.arqN--;arqPump()}})()}}
+  (async()=>{try{const r=await API.req('/storage/v1/object/authenticated/fotos/'+e.path);if(!r.ok){if(r.status===400||r.status===404){S.arqImg[id]=arqImg();if(S.cfgPage==='fotografias')paintSoon();return}throw 0}S.arqImg[id]=URL.createObjectURL(await r.blob());if(S.cfgPage==='fotografias')paintSoon()}catch(_){S.arqImg[id]=S.arqImg[id]||''}finally{S.arqN--;arqPump()}})()}}
 function arqSrc(e){if(e.data)return e.data;if(S.day){for(const a of S.day.atividades)for(const f of a.fotos)if(f.id===e.id&&f.data)return f.data}
   return S.arqImg[e.id]||''}
 async function arqFetch(date){const c=S.arqRows[date];if(c&&(c.busy||Date.now()-c.t<20000))return;S.arqRows[date]={rows:c?c.rows:null,t:Date.now(),busy:1};
@@ -1796,7 +1812,7 @@ function cfgEmail(){const ta=(k,l,rows)=>`<label class="f" for="c-${k}">${l}<tex
     <div style="max-width:320px">${logoX('logoSig','Logo da assinatura do e-mail (opcional)')}</div>
     <p class="hint" style="margin:0">Se não escolher, a assinatura usa o logo da Contratada. Para ficar igual à assinatura do Outlook, escolha aqui a mesma imagem que você usa nela.</p>
     <p class="hint" style="margin:0">Escreva o texto uma vez só: o app troca sozinho, a cada envio, <b>{rdo}</b> pelo número do RDO do dia (ex.: 221) e também {saudacao} (Bom dia, Boa tarde ou Boa noite, conforme a hora do envio; se o texto já começar com uma saudação, ela é ajustada sozinha), {data}, {obra}, {obraCurta}, {contratada}, {contratante} e {usuario} (quem enviou). Ex.: "Segue em anexo o diário de obra n° {rdo} da {contratada}". As respostas chegam a quem enviou.</p><div id="mail-prev">${mailPrevHTML()}</div>
-    <h3 style="margin:14px 0 4px;font-size:14px">Respostas do cliente</h3><p class="hint" style="margin:0 0 6px">Depois de enviar o RDO ao cliente, o app procura na caixa de e-mail as respostas que citam o nº de um RDO e guarda cada uma na pasta de respondidos do Drive. Aqui você confere agora. Além disso, o servidor confere sozinho todo dia às 9h (horário de Cuiabá), olhando os últimos 10 dias, depois de agendado conforme o LEIA-ME.</p><div class="row"><button type="button" class="btn sm" data-a="resp-now" ${S.respBusy?'disabled':''}>${S.respBusy?'Conferindo…':'Verificar respostas agora'}</button></div>${S.respMsg?`<div class="${S.respMsg.bad?'warn':'hint'}" style="margin-top:8px">${esc(S.respMsg.t)}</div>`:''}</section>`}
+    <h3 style="margin:14px 0 4px;font-size:14px">Respostas do cliente</h3><p class="hint" style="margin:0 0 6px">Depois de enviar o RDO ao cliente, o app procura na caixa de e-mail as respostas que citam o nº de um RDO e guarda cada uma na pasta de respondidos do Drive. Aqui você confere agora. Além disso, o servidor confere sozinho todo dia às 9h (horário de Cuiabá), olhando os últimos 2 dias, depois de agendado conforme o LEIA-ME.</p><div class="row"><button type="button" class="btn sm" data-a="resp-now" ${S.respBusy?'disabled':''}>${S.respBusy?'Conferindo…':'Verificar respostas agora'}</button></div>${S.respMsg?`<div class="${S.respMsg.bad?'warn':'hint'}" style="margin-top:8px">${esc(S.respMsg.t)}</div>`:''}</section>`}
 function cfgLogos(){return`<section class="card"><h2>Logos</h2><div class="grid2">${logoX('logoPot','Contratada')}${logoX('logoCli','Contratante')}</div></section>`}
 const PWH='35be613a76e05012446139c03b3ddb942014e13f905d620118e44fb1c4ea8f9d';
 const sha256=async t=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)))].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -2399,7 +2415,7 @@ async function startApp(){
   if(!started){started=true;
     setTimeout(checkVer,1500);setInterval(checkVer,600000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)setTimeout(checkVer,1500)});
     setInterval(()=>{if(!document.hidden)tick()},4000);
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden)tick()});
+    document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();setTimeout(resumeMailJobs,2500)}});window.addEventListener('online',()=>setTimeout(resumeMailJobs,1500));setTimeout(resumeMailJobs,6000);
     window.addEventListener('online',()=>tick());
     document.addEventListener('focusout',()=>setTimeout(()=>{if(!editing()){if(S.needPaint)paintSoon();tick()}},350));
     if('serviceWorker' in navigator&&!window.RDO_NATIVE)navigator.serviceWorker.register('sw.js').catch(()=>{})}
